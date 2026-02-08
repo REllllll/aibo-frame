@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "esp_err.h"
+#include "canvas.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,6 +75,37 @@ bool display_draw_pixel(int x, int y, int color);
  * @return int Pixel value: 0=off, 1=on, -1 if out of bounds
  */
 int display_get_pixel(int x, int y);
+
+/**
+ * @brief Draw a filled rectangle to the framebuffer
+ *
+ * @param x X coordinate (0-127)
+ * @param y Y coordinate (0-63)
+ * @param w Width
+ * @param h Height
+ * @param color Pixel color: 0=off, 1=on
+ */
+void display_draw_rect_fill(int x, int y, int w, int h, int color);
+
+/**
+ * @brief Draw text to the framebuffer
+ *
+ * @param x X coordinate (0-127)
+ * @param y Y coordinate (0-63)
+ * @param text Text string to draw
+ * @param align Alignment: ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT
+ * @return int Width of drawn text in pixels
+ */
+int display_draw_text(int x, int y, const char *text, align_t align);
+
+/**
+ * @brief Render a canvas to the display framebuffer
+ * Renders all visible elements in layer order
+ *
+ * @param canvas Canvas to render
+ * @return esp_err_t ESP_OK on success
+ */
+esp_err_t display_render_canvas(canvas_t *canvas);
 
 #ifdef __cplusplus
 }

@@ -5,7 +5,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include "display.h"
+#include "font/font_8x16.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -158,4 +160,193 @@ int display_get_pixel(int x, int y)
     int index = page * LCD_H_RES + x;
 
     return (s_framebuffer[index] >> bit) & 0x01;
+}
+
+void display_draw_rect_fill(int x, int y, int w, int h, int color)
+{
+    /* Clip to display bounds */
+    int x_start = x;
+    int y_start = y;
+    int x_end = x + w;
+    int y_end = y + h;
+
+    if (x_start < 0) x_start = 0;
+    if (y_start < 0) y_start = 0;
+    if (x_end > LCD_H_RES) x_end = LCD_H_RES;
+    if (y_end > LCD_V_RES) y_end = LCD_V_RES;
+
+    /* Draw filled rectangle */
+    for (int py = y_start; py < y_end; py++) {
+        for (int px = x_start; px < x_end; px++) {
+            display_draw_pixel(px, py, color);
+        }
+    }
+}
+
+/*
+ * Draw a single character at the specified position
+ * Returns the width of the drawn character
+ */
+static int draw_char(int x, int y, char c, int color)
+{
+    /* Check if character is in valid range (ASCII 32-127) */
+    if (c < FONT_FIRST_CHAR || c > FONT_LAST_CHAR) {
+        return FONT_WIDTH;
+    }
+
+    const uint8_t *char_data = font_8x16[c - FONT_FIRST_CHAR];
+
+    /* Draw character pixel by pixel */
+    for (int row = 0; row < FONT_HEIGHT; row++) {
+        uint8_t row_data = char_data[row];
+        for (int col = 0; col < FONT_WIDTH; col++) {
+            /* Check if pixel is set (MSB is leftmost) */
+            if (row_data & (0x80 >> col)) {
+                display_draw_pixel(x + col, y + row, color);
+            }
+        }
+    }
+
+    return FONT_WIDTH;
+}
+
+int display_draw_text(int x, int y, const char *text, align_t align)
+{
+    if (text == NULL) {
+        return 0;
+    }
+
+    /* Calculate text width */
+    int text_width = 0;
+    const char *p = text;
+    while (*p) {
+        text_width += FONT_WIDTH;
+        p++;
+    }
+
+    /* Calculate starting X position based on alignment */
+    int start_x = x;
+    switch (align) {
+        case ALIGN_CENTER:
+            start_x = x - (text_width / 2);
+            break;
+        case ALIGN_RIGHT:
+            start_x = x - text_width;
+            break;
+        case ALIGN_LEFT:
+        default:
+            start_x = x;
+            break;
+    }
+
+    /* Draw each character */
+    int current_x = start_x;
+    p = text;
+    while (*p) {
+        draw_char(current_x, y, *p, 1);
+        current_x += FONT_WIDTH;
+        p++;
+    }
+
+    return text_width;
+}
+
+/*
+ * Comparison function for qsort - sort elements by layer
+ */
+static int compare_elements_by_layer(const void *a, const void *b)
+{
+    const element_t *elem_a = *(const element_t **)a;
+    const element_t *elem_b = *(const element_t **)b;
+
+    if (elem_a->layer < elem_b->layer) return -1;
+    if (elem_a->layer > elem_b->layer) return 1;
+    return 0;
+}
+
+esp_err_t display_render_canvas(canvas_t *canvas)
+{
+    if (canvas == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* Clear framebuffer with background color */
+    uint8_t bg_fill = (canvas->bg_color) ? 0xFF : 0x00;
+    memset(s_framebuffer, bg_fill, sizeof(s_framebuffer));
+
+    /* Collect visible elements */
+    element_t *visible_elements[CANVAS_MAX_ELEMENTS];
+    uint8_t visible_count = 0;
+
+    for (uint8_t i = 0; i < canvas->element_count; i++) {
+        element_t *elem = &canvas->elements[i];
+        if (elem->visible && elem->opacity > 0) {
+            visible_elements[visible_count++] = elem;
+        }
+    }
+
+    /* Sort elements by layer (stable sort not required) */
+    if (visible_count > 1) {
+        qsort(visible_elements, visible_count, sizeof(element_t *), compare_elements_by_layer);
+    }
+
+    /* Render elements in layer order */
+    for (uint8_t i = 0; i < visible_count; i++) {
+        element_t *elem = visible_elements[i];
+
+        switch (elem->type) {
+            case ELEM_TEXT: {
+                /* Draw text element */
+                if (elem->props.text.text != NULL) {
+                    int text_x = elem->x;
+                    int text_y = elem->y;
+
+                    /* Handle alignment within element bounds */
+                    if (elem->props.text.align == ALIGN_CENTER) {
+                        text_x = elem->x + (elem->w / 2);
+                    } else if (elem->props.text.align == ALIGN_RIGHT) {
+                        text_x = elem->x + elem->w;
+                    }
+
+                    display_draw_text(text_x, text_y, elem->props.text.text, elem->props.text.align);
+                }
+                break;
+            }
+
+            case ELEM_SHAPE: {
+                /* Draw shape element */
+                uint32_t color = elem->props.shape.color ? 1 : 0;
+
+                switch (elem->props.shape.type) {
+                    case SHAPE_RECT_FILL:
+                        display_draw_rect_fill(elem->x, elem->y, elem->w, elem->h, color);
+                        break;
+
+                    case SHAPE_RECT:
+                        /* Draw rectangle outline (simplified - just fill for now) */
+                        display_draw_rect_fill(elem->x, elem->y, elem->w, elem->h, color);
+                        break;
+
+                    case SHAPE_LINE:
+                    case SHAPE_CIRCLE:
+                        /* Not implemented yet */
+                        break;
+
+                    default:
+                        break;
+                }
+                break;
+            }
+
+            case ELEM_ICON:
+            case ELEM_SPRITE:
+                /* Not implemented yet */
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    return ESP_OK;
 }
